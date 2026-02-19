@@ -22,7 +22,7 @@ Usage:
 
 import sys
 import time
-import os
+import logging
 
 try:
     import msvcrt  # Windows-only live key polling
@@ -92,7 +92,16 @@ if hid is None:
 # Enable ANSI escape codes on Windows 10+
 # ---------------------------------------------------------------------------
 if sys.platform == "win32":
-    os.system("")
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        stdout_handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+        mode = ctypes.c_uint32()
+        if kernel32.GetConsoleMode(stdout_handle, ctypes.byref(mode)):
+            kernel32.SetConsoleMode(stdout_handle, mode.value | 0x0004)
+    except Exception:
+        pass
 
 # ---------------------------------------------------------------------------
 # ANSI color codes
@@ -263,14 +272,16 @@ def open_device():
             if _probe_feature_channel(dev):
                 return dev, pid, info
             dev.close()
-        except Exception:
+        except Exception as exc:
+            logging.debug("Failed to open/probe HID path %r: %s", info.get("path"), exc)
             continue
     return None, None, None
 
 
 def send_cmd(dev, buf: bytearray):
     """Send 64-byte command buffer as HID feature report (report ID = 0)."""
-    assert len(buf) == 64, "Command buffer must be exactly 64 bytes"
+    if len(buf) != 64:
+        raise ValueError("Command buffer must be exactly 64 bytes")
     payload = bytes([REPORT_ID]) + bytes(buf)
     dev.send_feature_report(payload)
     time.sleep(COMMON_DELAY)
@@ -302,9 +313,10 @@ def _probe_feature_channel(dev) -> bool:
 def transact(dev, buf: bytearray, retries: int = 3) -> list:
     """Send command, read response; retry if the 0xA1 marker is missing."""
     send_cmd(dev, buf)
-    for _ in range(retries):
+    resp = []
+    for _ in range(max(1, retries)):
         resp = recv_resp(dev)
-        if resp[1] == 0xA1:
+        if len(resp) > 1 and resp[1] == 0xA1:
             return resp
         time.sleep(COMMON_DELAY)
     return resp
@@ -363,7 +375,10 @@ def get_battery(dev):
 
 def get_profile_id(dev) -> int:
     r = cmd(dev, 2, 1, 0, 133)
-    return r[7 - HID_INDEX]
+    idx = 7 - HID_INDEX
+    if idx < 0 or idx >= len(r):
+        raise IOError(f"Invalid response length from device: expected index {idx}, got {len(r)}")
+    return r[idx]
 
 
 def set_profile_id(dev, profile: int):
@@ -396,7 +411,12 @@ def set_dpi_stages(dev, profile: int, dpi_values: list):
         v = max(50, min(v, 42000))
         data += [v >> 8, v & 0xFF, v >> 8, v & 0xFF]
     buf = bytearray(64)
-    buf[2] = 2; buf[3] = 26; buf[4] = 1; buf[5] = 1; buf[6] = profile; buf[7] = num
+    buf[2] = 2
+    buf[3] = 26
+    buf[4] = 1
+    buf[5] = 1
+    buf[6] = profile
+    buf[7] = num
     for i, b in enumerate(data):
         buf[8 + i] = b
     r = transact(dev, buf)
@@ -442,8 +462,12 @@ def get_sleep_time(dev, profile: int) -> int:
 
 def set_sleep_time(dev, profile: int, seconds: int):
     buf = bytearray(64)
-    buf[2] = 2; buf[3] = 3; buf[5] = 7; buf[6] = profile
-    buf[7] = (seconds >> 8) & 0xFF; buf[8] = seconds & 0xFF
+    buf[2] = 2
+    buf[3] = 3
+    buf[5] = 7
+    buf[6] = profile
+    buf[7] = (seconds >> 8) & 0xFF
+    buf[8] = seconds & 0xFF
     transact(dev, buf)
 
 
