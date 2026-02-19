@@ -1,0 +1,5 @@
+# Primary: bundles hidapi.dll on Windows
+hidapi>=0.14
+
+# Alternative (requires hidapi.dll to already be installed)
+# hid>=1.0.4
